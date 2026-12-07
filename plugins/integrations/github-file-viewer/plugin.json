@@ -1,0 +1,9 @@
+{
+  "name": "github-file-viewer",
+  "title": "GitHub File Viewer",
+  "version": "1.0.0",
+  "description": "Shows source files from a GitHub repository inside a slice. Deployed slices read from GitHub, all other slices read from a local copy of the repo served on localhost.",
+  "tags": ["github", "code", "slice-status", "docker"],
+  "authors": ["prooph software GmbH"],
+  "license": "MIT"
+}

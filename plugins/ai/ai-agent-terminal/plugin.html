@@ -1,0 +1,126 @@
+<!-- @permissions storage model.read -->
+<!-- @theme -->
+<style>
+  .wrap { display: flex; flex-direction: column; gap: 8px; }
+  iframe { width: 100%; height: 520px; border: 1px solid var(--pb-border); border-radius: var(--pb-radius); background: #000; }
+  .bar { display: flex; gap: 10px; align-items: center; font-size: 12px; }
+  .bar .sp { flex: 1; }
+  #sel { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+</style>
+<div class="wrap">
+  <iframe id="term" title="AI agent terminal"></iframe>
+  <div class="bar">
+    <button id="paste" class="pb-btn pb-btn-primary" title="Paste selection into the agent input (Ctrl+Shift+K)">Paste selection</button>
+    <span id="sel" class="pb-muted">nothing selected</span>
+    <span class="sp"></span>
+    <span id="status" class="pb-muted">connecting...</span>
+    <button id="cfg" class="pb-btn" title="Change ttyd host:port">&#9881;</button>
+  </div>
+</div>
+<script>
+(async () => {
+  const pb = await window.pb.ready;
+  const $ = (id) => document.getElementById(id);
+  const state = Object.assign({ host: 'localhost:7681' }, pb.storage.get());
+  const term = $('term'), status = $('status'), selLabel = $('sel'), pasteBtn = $('paste');
+  const MAX_ITEMS = 50;
+
+  term.src = 'http://' + state.host + '/';
+
+  // ---- ttyd websocket: second client on the same tmux session ----
+  let ws = null;
+  const enc = new TextEncoder();
+  function connect() {
+    ws = new WebSocket('ws://' + state.host + '/ws', ['tty']);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ AuthToken: '', columns: 80, rows: 24 }));
+      status.textContent = 'connected';
+    };
+    ws.onclose = () => { status.textContent = 'disconnected, retrying...'; setTimeout(connect, 2000); };
+    ws.onerror = () => { status.textContent = 'connection error'; };
+  }
+  // ttyd client protocol: '0' + data = INPUT
+  function sendInput(text) {
+    if (!ws || ws.readyState !== 1) throw new Error('Not connected to ttyd');
+    ws.send(enc.encode('0' + text));
+  }
+
+  // ---- selection tracking ----
+  let snapshot = null;
+  const count = (s) => s.elementIds.length + s.sliceIds.length + s.laneIds.length;
+  function describe(sel) {
+    if (!sel) return 'nothing selected';
+    const p = sel.primary, s = sel.secondary;
+    const parts = [];
+    if (p.elementIds.length) parts.push(p.elementIds.length + ' element(s)');
+    if (p.sliceIds.length) parts.push(p.sliceIds.length + ' slice(s)');
+    if (p.laneIds.length) parts.push(p.laneIds.length + ' lane(s)');
+    if (count(s)) parts.push('+' + count(s) + ' in side-by-side');
+    return parts.length ? parts.join(', ') : 'nothing selected';
+  }
+  function onSelection(sel) {
+    snapshot = sel;
+    selLabel.textContent = describe(sel);
+    selLabel.title = selLabel.textContent;
+  }
+  onSelection(await pb.selection.get());
+  pb.selection.subscribe(onSelection);
+
+  // ---- build the pasted text ----
+  async function resolveSet(set) {
+    const cid = set.chapterId || undefined;
+    const slices = await Promise.all(set.sliceIds.slice(0, MAX_ITEMS).map(async (id) => {
+      const s = await pb.model.getSlice({ sliceId: id, chapterId: cid });
+      return s ? { id: s.id, label: s.label, status: s.status } : { id };
+    }));
+    const elements = await Promise.all(set.elementIds.slice(0, MAX_ITEMS).map(async (id) => {
+      const e = await pb.model.getElement({ elementId: id, chapterId: cid });
+      return e ? { id: e.id, type: e.type, name: e.name, sliceId: e.sliceId, laneId: e.laneId } : { id };
+    }));
+    const out = {};
+    if (cid) out.chapterId = cid;
+    if (slices.length) out.slices = slices;
+    if (elements.length) out.elements = elements;
+    if (set.laneIds.length) out.laneIds = set.laneIds.slice(0, MAX_ITEMS);
+    if (set.cells.length) out.cells = set.cells.slice(0, MAX_ITEMS);
+    return out;
+  }
+
+  async function buildSelectionText() {
+    const sel = await pb.selection.get(); // fresh snapshot at click time
+    const data = { workspaceId: pb.context.workspaceId, openChapterId: sel.chapterId };
+    if (sel.milestoneId) data.milestoneId = sel.milestoneId;
+    if (count(sel.primary)) data.selection = await resolveSet(sel.primary);
+    if (count(sel.secondary)) data.sideBySide = await resolveSet(sel.secondary);
+    if (!data.selection && !data.sideBySide) return null;
+    return 'my selection on prooph board: ' + JSON.stringify(data);
+  }
+
+  // ---- paste (no Enter: the user keeps typing in the agent input) ----
+  async function pasteSelection() {
+    try {
+      const text = await buildSelectionText();
+      if (!text) { status.textContent = 'nothing selected on the board'; return; }
+      sendInput('\x1b[200~' + text + ' \x1b[201~');
+      status.textContent = 'pasted, continue typing in the terminal';
+    } catch (e) {
+      status.textContent = 'paste failed: ' + e.message;
+    }
+  }
+
+  pasteBtn.onclick = pasteSelection;
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); pasteSelection(); }
+  });
+  $('cfg').onclick = () => {
+    const h = prompt('ttyd host:port', state.host);
+    if (!h) return;
+    state.host = h.trim();
+    pb.storage.set(state).catch((e) => status.textContent = e.message);
+    location.reload();
+  };
+
+  connect();
+})();
+</script>

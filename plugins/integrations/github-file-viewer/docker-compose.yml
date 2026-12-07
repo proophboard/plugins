@@ -1,0 +1,19 @@
+# Serves the local copy of this repository so the plugin can show files
+# of slices that are not "deployed" yet.
+#
+# Place docker-compose.yml and nginx.conf in the repository root, then:
+#   docker compose up -d
+#
+# The plugin requests http://localhost:${PORT}/<file path>, so the file path
+# configured in the plugin is resolved relative to the repository root.
+# Optional: set PORT in a .env file or the environment (default 8080).
+services:
+  files:
+    image: nginx:1.27-alpine
+    ports:
+      # Bound to loopback only: the local repo must not be exposed to the network.
+      - "127.0.0.1:${PORT:-8080}:80"
+    volumes:
+      - .:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped

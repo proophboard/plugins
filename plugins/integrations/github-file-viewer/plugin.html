@@ -1,0 +1,331 @@
+<!-- @permissions storage model.read -->
+<!-- @theme -->
+<style>
+  html, body { margin: 0; background: var(--pb-background); }
+  .gh { border: 1px solid var(--pb-border); border-radius: var(--pb-radius, 6px); overflow: hidden; font-family: inherit; }
+  .gh-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: var(--pb-muted); border-bottom: 1px solid var(--pb-border); font-size: 13px; }
+  .gh-head .path { font-weight: 600; word-break: break-all; }
+  .gh-head .spacer { flex: 1; }
+  .gh-head a { color: var(--pb-primary); text-decoration: none; }
+  .gh-head a:hover { text-decoration: underline; }
+  .gh-code { overflow: auto; max-height: 600px; background: var(--pb-background); }
+  /* Fullscreen: fill the whole iframe, the code area takes all remaining height. */
+  html.fs, html.fs body { height: 100%; }
+  html.fs .gh { height: 100%; display: flex; flex-direction: column; border-radius: 0; border: 0; }
+  html.fs .gh-code { flex: 1 1 auto; min-height: 0; max-height: none; }
+  .gh-code table { border-collapse: collapse; width: 100%; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .gh-code td { padding: 0 10px; vertical-align: top; }
+  .gh-code td.ln { text-align: right; color: var(--pb-muted-foreground); user-select: none; width: 1%; white-space: nowrap; border-right: 1px solid var(--pb-border); }
+  .gh-code td.src { white-space: pre; color: var(--pb-foreground); }
+  .notice { padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--pb-border); }
+  .notice.warn { background: color-mix(in srgb, var(--pb-hotspot, #f59e0b) 22%, transparent); }
+  .state { padding: 16px; font-size: 14px; }
+  .state.error { color: var(--pb-destructive); }
+  .cfg { display: grid; grid-template-columns: 70px 1fr; gap: 6px 8px; align-items: center; padding: 12px; border-top: 1px solid var(--pb-border); font-size: 13px; }
+  .cfg .actions { grid-column: 2; display: flex; gap: 8px; align-items: center; }
+  .cfg .files { grid-column: 1 / -1; display: grid; gap: 6px; }
+  .cfg .frow { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; align-items: center; }
+  .cfg .fhead { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; font-size: 12px; color: var(--pb-muted-foreground); }
+  .gh-head select { max-width: 260px; }
+  .badge-src { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--pb-border); }
+  details.settings > summary { cursor: pointer; padding: 6px 12px; font-size: 12px; color: var(--pb-muted-foreground); border-top: 1px solid var(--pb-border); }
+  .hljs-comment, .hljs-quote { color: var(--pb-muted-foreground); font-style: italic; }
+  .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-meta .hljs-keyword { color: var(--pb-primary); font-weight: 600; }
+  .hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string { color: var(--pb-event); }
+  .hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link { color: var(--pb-automation); }
+  .hljs-title, .hljs-section, .hljs-built_in, .hljs-type, .hljs-class .hljs-title { color: var(--pb-command); }
+  .hljs-attr, .hljs-attribute, .hljs-name, .hljs-selector-class, .hljs-selector-id, .hljs-variable, .hljs-template-variable, .hljs-property { color: var(--pb-information); }
+  .hljs-deletion { color: var(--pb-destructive); }
+  .hljs-meta { color: var(--pb-hotspot); }
+  .hljs-emphasis { font-style: italic; } .hljs-strong { font-weight: 700; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; }
+</style>
+
+<div class="gh" id="root" aria-live="polite"></div>
+
+<script>
+(async () => {
+  const pb = await window.pb.ready;
+  const root = document.getElementById('root');
+  if (pb.ui.isFullscreen) document.documentElement.classList.add('fs');
+  const MAX_BYTES = 512 * 1024;
+  const DEFAULT_PORT = 8080;
+  const state = Object.assign({ repo: '', ref: '', port: DEFAULT_PORT, files: [], selected: 0 }, pb.storage.get());
+  // Migrate the legacy single "path" setting.
+  if (!Array.isArray(state.files)) state.files = [];
+  if (state.path) {
+    if (!state.files.length) state.files.push({ path: state.path, label: '' });
+    delete state.path;
+  }
+  if (!(state.selected >= 0 && state.selected < state.files.length)) state.selected = 0;
+  let runId = 0;
+
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // Accepts "owner/repo", "github.com/owner/repo" or a full https URL (optionally with .git).
+  function parseRepo(input) {
+    const m = String(input || '').trim()
+      .replace(/^https?:\/\//i, '').replace(/^(www\.)?github\.com\//i, '')
+      .replace(/\.git$/i, '').replace(/\/+$/, '')
+      .match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+    return m ? { owner: m[1], name: m[2] } : null;
+  }
+
+
+  const HLJS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js';
+  const HLJS_SRI = 'sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp';
+  const EXT_LANG = {
+    js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript',
+    py: 'python', rb: 'ruby', php: 'php', java: 'java', kt: 'kotlin', kts: 'kotlin', go: 'go', rs: 'rust',
+    cs: 'csharp', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', hpp: 'cpp', swift: 'swift', sh: 'bash', bash: 'bash',
+    zsh: 'bash', json: 'json', yml: 'yaml', yaml: 'yaml', xml: 'xml', html: 'xml', htm: 'xml', svg: 'xml',
+    css: 'css', scss: 'scss', less: 'less', md: 'markdown', sql: 'sql', ini: 'ini', toml: 'ini', lua: 'lua',
+    pl: 'perl', r: 'r', dockerfile: 'dockerfile', graphql: 'graphql', gql: 'graphql', diff: 'diff', patch: 'diff'
+  };
+  let hljsPromise;
+  function loadHljs() {
+    if (!hljsPromise) hljsPromise = new Promise((resolve) => {
+      if (window.hljs) return resolve(window.hljs);
+      const s = document.createElement('script');
+      s.src = HLJS_URL; s.integrity = HLJS_SRI; s.crossOrigin = 'anonymous'; s.referrerPolicy = 'no-referrer';
+      s.onload = () => resolve(window.hljs || null);
+      s.onerror = () => resolve(null);
+      setTimeout(() => resolve(null), 8000);
+      document.head.appendChild(s);
+    });
+    return hljsPromise;
+  }
+  function langFor(path) {
+    const file = path.split('/').pop().toLowerCase();
+    if (file === 'dockerfile') return 'dockerfile';
+    if (file === 'makefile') return 'makefile';
+    const ext = file.includes('.') ? file.split('.').pop() : '';
+    return EXT_LANG[ext] || null;
+  }
+  // Returns one HTML string per source line; spans spanning several lines are closed and reopened per line.
+  function highlightLines(hljs, text, path) {
+    const plain = () => text.split('\n').map(esc);
+    if (!hljs) return plain();
+    try {
+      const lang = langFor(path);
+      const html = (lang && hljs.getLanguage(lang))
+        ? hljs.highlight(text, { language: lang, ignoreIllegals: true }).value
+        : (text.length < 100000 ? hljs.highlightAuto(text).value : esc(text));
+      const out = []; let open = [];
+      for (const line of html.split('\n')) {
+        let cur = open.join('') + line;
+        const re = /<span[^>]*>|<\/span>/g; let m;
+        while ((m = re.exec(line))) { if (m[0] === '</span>') open.pop(); else open.push(m[0]); }
+        out.push(cur + '</span>'.repeat(open.length));
+      }
+      return out;
+    } catch (e) { return plain(); }
+  }
+
+  const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
+  const cleanPath = (p) => String(p || '').trim().replace(/^\/+/, '');
+
+  async function getSliceStatus() {
+    try {
+      let sliceId = pb.context.sliceId;
+      let chapterId = pb.context.chapterId;
+      if (!sliceId && pb.context.elementId) {
+        const el = await pb.model.getElement({ elementId: pb.context.elementId, chapterId });
+        if (el) { sliceId = el.sliceId; chapterId = el.chapterId; }
+      }
+      if (!sliceId) return { status: null, label: null };
+      const s = await pb.model.getSlice({ sliceId, chapterId });
+      return s ? { status: s.status, label: s.label, sliceId, chapterId } : { status: null, label: null };
+    } catch (e) {
+      return { status: null, label: null, error: e.message };
+    }
+  }
+
+  async function fetchFile(url) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, cache: 'no-cache' });
+      if (!res.ok) return { ok: false, status: res.status };
+      const text = await res.text();
+      return { ok: true, text };
+    } catch (e) {
+      return { ok: false, status: 0, error: e.name === 'AbortError' ? 'Request timed out' : e.message };
+    } finally { clearTimeout(timer); }
+  }
+
+  function fileRow(f, i) {
+    return `<div class="frow" data-row>
+      <input class="pb-input f-path" aria-label="File path ${i + 1}" placeholder="src/index.ts" value="${esc(f.path)}">
+      <input class="pb-input f-label" aria-label="Label ${i + 1} (optional)" placeholder="optional" value="${esc(f.label)}">
+      <button type="button" class="pb-btn f-del" aria-label="Remove file ${i + 1}">✕</button>
+    </div>`;
+  }
+
+  function settingsForm() {
+    if (pb.readOnly) return '';
+    const rows = (state.files.length ? state.files : [{ path: '', label: '' }]).map(fileRow).join('');
+    return `<details class="settings"${state.repo && state.files.length ? '' : ' open'}>
+      <summary>Settings</summary>
+      <div class="cfg">
+        <label for="f-repo">Repo</label>
+        <input id="f-repo" class="pb-input" placeholder="owner/repo or https://github.com/owner/repo" value="${esc(state.repo)}">
+        <label for="f-ref">Branch</label>
+        <input id="f-ref" class="pb-input" placeholder="default branch (HEAD)" value="${esc(state.ref)}">
+        <label for="f-port">Local port</label>
+        <input id="f-port" class="pb-input" type="number" min="1" max="65535" placeholder="${DEFAULT_PORT}" value="${esc(state.port)}">
+        <div class="files">
+          <div class="fhead"><span>File path</span><span>Label (optional)</span><span></span></div>
+          <div id="f-rows">${rows}</div>
+          <div><button type="button" id="f-add" class="pb-btn">+ Add file</button></div>
+        </div>
+        <div class="actions"><button id="f-save" class="pb-btn pb-btn-primary">Save</button><span id="f-msg" class="pb-error"></span></div>
+      </div></details>`;
+  }
+
+  function bindForm() {
+    const save = document.getElementById('f-save');
+    if (!save) return;
+    const rowsEl = document.getElementById('f-rows');
+    const bindDel = () => rowsEl.querySelectorAll('.f-del').forEach((b) => {
+      b.onclick = () => { b.closest('[data-row]').remove(); if (!rowsEl.children.length) addRow(); };
+    });
+    const addRow = () => {
+      rowsEl.insertAdjacentHTML('beforeend', fileRow({ path: '', label: '' }, rowsEl.children.length));
+      bindDel();
+      rowsEl.lastElementChild.querySelector('.f-path').focus();
+    };
+    bindDel();
+    document.getElementById('f-add').onclick = addRow;
+
+    save.onclick = async () => {
+      const repo = document.getElementById('f-repo');
+      const ref = document.getElementById('f-ref');
+      const port = document.getElementById('f-port');
+      const msg = document.getElementById('f-msg');
+      const pathInputs = [...rowsEl.querySelectorAll('.f-path')];
+      [repo, port, ...pathInputs].forEach((i) => i.removeAttribute('aria-invalid'));
+      msg.textContent = '';
+      if (!parseRepo(repo.value)) { repo.setAttribute('aria-invalid', 'true'); repo.focus(); msg.textContent = 'Use owner/repo'; return; }
+      const portNum = port.value.trim() === '' ? DEFAULT_PORT : Number(port.value);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) { port.setAttribute('aria-invalid', 'true'); port.focus(); msg.textContent = 'Port must be 1-65535'; return; }
+      const files = [];
+      for (const row of rowsEl.querySelectorAll('[data-row]')) {
+        const inp = row.querySelector('.f-path');
+        const p = cleanPath(inp.value);
+        const label = row.querySelector('.f-label').value.trim();
+        if (!p && !label) continue; // ignore fully empty rows
+        if (!p) { inp.setAttribute('aria-invalid', 'true'); inp.focus(); msg.textContent = 'File path required'; return; }
+        files.push({ path: p, label });
+      }
+      if (!files.length) { pathInputs[0].setAttribute('aria-invalid', 'true'); pathInputs[0].focus(); msg.textContent = 'At least one file path required'; return; }
+      const current = state.files[state.selected];
+      state.repo = repo.value.trim();
+      state.ref = ref.value.trim();
+      state.port = portNum;
+      state.files = files;
+      const idx = current ? files.findIndex((f) => f.path === current.path) : -1;
+      state.selected = idx >= 0 ? idx : 0;
+      try { await pb.storage.set(state); } catch (e) { msg.textContent = e.message; return; }
+      render();
+    };
+  }
+
+  function finish(html) {
+    root.innerHTML = html + settingsForm();
+    bindForm();
+    const sel = document.getElementById('f-select');
+    if (sel) sel.onchange = async () => {
+      state.selected = Number(sel.value);
+      try { await pb.storage.set(state); } catch (e) { /* read-only: keep selection in memory only */ }
+      render();
+    };
+  }
+
+  const fileLabel = (f) => f.label || f.path.split('/').pop();
+
+  function fileSwitch() {
+    if (state.files.length < 2) return '';
+    const opts = state.files.map((f, i) =>
+      `<option value="${i}"${i === state.selected ? ' selected' : ''}>${esc(fileLabel(f))}</option>`).join('');
+    return `<select id="f-select" class="pb-input" aria-label="File">${opts}</select>`;
+  }
+
+  async function render() {
+    const my = ++runId;
+    const repo = parseRepo(state.repo);
+    const file = state.files[state.selected];
+    const path = file ? cleanPath(file.path) : '';
+
+    if (!repo || !path) {
+      finish(`<div class="state pb-muted">Configure a GitHub repository and at least one file path${pb.readOnly ? ' (workspace is read-only).' : ' below.'}</div>`);
+      return;
+    }
+
+    const switcher = fileSwitch();
+    finish(`${switcher ? '<div class="gh-head">' + switcher + '</div>' : ''}<div class="state pb-muted">Loading…</div>`);
+    const slice = await getSliceStatus();
+    if (my !== runId) return;
+
+    const ref = state.ref || 'HEAD';
+    const deployed = slice.status === 'deployed';
+    const port = Number(state.port) || DEFAULT_PORT;
+    const ghUrl = `https://github.com/${repo.owner}/${repo.name}/blob/${encPath(ref)}/${encPath(path)}`;
+    const rawUrl = `https://raw.githubusercontent.com/${repo.owner}/${repo.name}/${ref === 'HEAD' ? 'HEAD' : encPath(ref)}/${encPath(path)}`;
+    const localUrl = `http://localhost:${port}/${encPath(path)}`;
+
+    // Deployed: GitHub. Anything else: local copy of the repo served on localhost.
+    const result = await fetchFile(deployed ? rawUrl : localUrl);
+    if (my !== runId) return;
+
+    const where = `<code>${esc(repo.owner)}/${esc(repo.name)}</code>${state.ref ? ' @ <code>' + esc(state.ref) + '</code>' : ''}`;
+
+    if (!result.ok) {
+      let reason, hint = '';
+      if (deployed) {
+        if (result.status === 404) reason = 'The file was not found (404). It may not exist, the path or branch may be wrong, or the repository is private.';
+        else if (result.status) reason = `GitHub answered with HTTP ${result.status}.`;
+        else reason = `The file could not be loaded: ${esc(result.error || 'network error')}.`;
+      } else {
+        if (result.status === 404) reason = `The file was not found on the local file server (404) at <code>${esc(localUrl)}</code>.`;
+        else if (result.status) reason = `The local file server answered with HTTP ${result.status}.`;
+        else reason = `The local file server at <code>localhost:${port}</code> is not reachable: ${esc(result.error || 'network error')}.`;
+        hint = `<br>The slice${slice.label ? ' “' + esc(slice.label) + '”' : ''} has status <b>${esc(slice.status || 'unknown')}</b>, not <b>deployed</b>, so the file is read from the local copy. Is the local server running (<code>docker compose up</code>)?`;
+      }
+      finish(`<div class="notice warn">⚠ <b>File not found</b></div>
+        ${switcher ? '<div class="gh-head">' + switcher + '</div>' : ''}
+        <div class="state error">${reason}${hint}<br><span class="pb-muted">${where} · <code>${esc(path)}</code></span></div>`);
+      return;
+    }
+
+    let text = result.text;
+    let truncNote = '';
+    if (text.length > MAX_BYTES) { text = text.slice(0, MAX_BYTES); truncNote = ' (truncated at 512 KB)'; }
+    text = text.replace(/\r\n/g, '\n');
+    if (text.endsWith('\n')) text = text.slice(0, -1);
+    const hljs = await loadHljs();
+    if (my !== runId) return;
+    const lines = highlightLines(hljs, text, path);
+    const rows = lines.map((l, i) => `<tr><td class="ln">${i + 1}</td><td class="src">${l || ' '}</td></tr>`).join('');
+
+    finish(`<div class="gh-head">
+        ${switcher}
+        <span>${where}</span><span class="pb-muted">/</span><span class="path">${esc(path)}</span>
+        <span class="badge-src">${deployed ? 'GitHub' : 'local'}</span>
+        <span class="spacer"></span>
+        <span class="pb-muted">${lines.length} lines${truncNote}</span>
+        <a href="${esc(ghUrl)}" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
+      </div>
+      <div class="gh-code"><table><tbody>${rows}</tbody></table></div>`);
+  }
+
+  // Re-render when the slice (e.g. its status) changes.
+  try {
+    const { sliceId, chapterId } = pb.context;
+    if (sliceId) pb.model.subscribe({ chapterId, sliceId }, () => render());
+  } catch (e) { /* subscription is optional */ }
+
+  render();
+})();
+</script>
