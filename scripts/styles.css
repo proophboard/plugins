@@ -1156,3 +1156,17 @@ p {
 [data-theme="dark"] .hljs-number, [data-theme="dark"] .hljs-symbol, [data-theme="dark"] .hljs-bullet, [data-theme="dark"] .hljs-link,
 [data-theme="dark"] .hljs-title, [data-theme="dark"] .hljs-section, [data-theme="dark"] .hljs-built_in, [data-theme="dark"] .hljs-type { color: #79c0ff; }
 [data-theme="dark"] .hljs-meta { color: #e3b341; }
+
+/* Header catalog switch + second sidebar card */
+.nav-link.active {
+  color: var(--color-link);
+  font-weight: 600;
+}
+
+.sidebar-card + .sidebar-card {
+  margin-top: var(--spacing-lg);
+}
+
+.sidebar-discord-button {
+  background: linear-gradient(135deg, var(--color-accent), #2f6fc4);
+}
