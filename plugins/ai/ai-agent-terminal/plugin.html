@@ -113,7 +113,7 @@
       const text = await buildSelectionText();
       if (!text) { status.textContent = 'nothing selected on the board'; return; }
       sendInput('\x1b[200~' + text + ' \x1b[201~');
-      status.textContent = 'pasted, continue typing in the terminal';
+      status.textContent = 'connected';
     } catch (e) {
       status.textContent = 'paste failed: ' + e.message;
     }
