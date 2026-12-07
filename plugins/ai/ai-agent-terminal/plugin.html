@@ -1,9 +1,15 @@
 <!-- @permissions storage model.read -->
 <!-- @theme -->
+<!-- @height fill -->
 <style>
-  .wrap { display: flex; flex-direction: column; gap: 8px; }
-  iframe { width: 100%; height: 520px; border: 1px solid var(--pb-border); border-radius: var(--pb-radius); background: #000; }
-  .bar { display: flex; gap: 10px; align-items: center; font-size: 12px; }
+  /* Fill the iframe: the host sizes it to the free space (custom sidebar) via @height fill.
+     Elsewhere the iframe follows the content, so the terminal keeps a sensible min height. */
+  html { height: 100%; }
+  /* min-height (not height): in auto mode the body must report its content height, not the iframe's. */
+  body { min-height: 100%; display: flex; flex-direction: column; }
+  .wrap { flex: 1 1 auto; display: flex; flex-direction: column; gap: 8px; }
+  iframe { flex: 1 1 auto; min-height: 320px; width: 100%; border: 1px solid var(--pb-border); border-radius: var(--pb-radius); background: #000; }
+  .bar { flex: 0 0 auto; display: flex; gap: 10px; align-items: center; font-size: 12px; }
   .bar .sp { flex: 1; }
   #sel { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
 </style>
@@ -28,17 +34,30 @@
   term.src = 'http://' + state.host + '/';
 
   // ---- ttyd websocket: second client on the same tmux session ----
-  let ws = null;
+  let ws = null, retryTimer = null;
   const enc = new TextEncoder();
+  // Retry on error OR close: a failed connect does not always fire close after error.
+  function scheduleReconnect(msg) {
+    status.textContent = msg;
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => { retryTimer = null; connect(); }, 2000);
+  }
   function connect() {
-    ws = new WebSocket('ws://' + state.host + '/ws', ['tty']);
-    ws.binaryType = 'arraybuffer';
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ AuthToken: '', columns: 80, rows: 24 }));
+    const sock = new WebSocket('ws://' + state.host + '/ws?arg=input', ['tty']);
+    ws = sock;
+    sock.binaryType = 'arraybuffer';
+    // A connect attempt can hang in CONNECTING, give up after 5s.
+    const watchdog = setTimeout(() => {
+      if (sock.readyState === 0) { sock.close(); scheduleReconnect('connection timeout, retrying...'); }
+    }, 5000);
+    sock.onopen = () => {
+      clearTimeout(watchdog);
+      sock.send(JSON.stringify({ AuthToken: '', columns: 1, rows: 1 })); // tiny: tmux window-size largest ignores it
       status.textContent = 'connected';
     };
-    ws.onclose = () => { status.textContent = 'disconnected, retrying...'; setTimeout(connect, 2000); };
-    ws.onerror = () => { status.textContent = 'connection error'; };
+    // Ignore events of stale sockets (ws !== sock) so they don't trigger extra loops.
+    sock.onclose = () => { clearTimeout(watchdog); if (ws === sock) scheduleReconnect('disconnected, retrying...'); };
+    sock.onerror = () => { clearTimeout(watchdog); if (ws === sock) scheduleReconnect('connection error, retrying...'); };
   }
   // ttyd client protocol: '0' + data = INPUT
   function sendInput(text) {
@@ -68,33 +87,24 @@
   pb.selection.subscribe(onSelection);
 
   // ---- build the pasted text ----
-  async function resolveSet(set) {
-    const cid = set.chapterId || undefined;
-    const slices = await Promise.all(set.sliceIds.slice(0, MAX_ITEMS).map(async (id) => {
-      const s = await pb.model.getSlice({ sliceId: id, chapterId: cid });
-      return s ? { id: s.id, label: s.label, status: s.status } : { id };
-    }));
-    const elements = await Promise.all(set.elementIds.slice(0, MAX_ITEMS).map(async (id) => {
-      const e = await pb.model.getElement({ elementId: id, chapterId: cid });
-      return e ? { id: e.id, type: e.type, name: e.name, sliceId: e.sliceId, laneId: e.laneId } : { id };
-    }));
+  // IDs only: the agent can look up names/types itself via the prooph board MCP.
+  function compactSet(set, fallbackChapterId) {
     const out = {};
+    const cid = set.chapterId || fallbackChapterId;
     if (cid) out.chapterId = cid;
-    if (slices.length) out.slices = slices;
-    if (elements.length) out.elements = elements;
-    if (set.laneIds.length) out.laneIds = set.laneIds.slice(0, MAX_ITEMS);
+    if (set.sliceIds.length) out.slices = set.sliceIds.slice(0, MAX_ITEMS);
+    if (set.elementIds.length) out.elements = set.elementIds.slice(0, MAX_ITEMS);
+    if (set.laneIds.length) out.lanes = set.laneIds.slice(0, MAX_ITEMS);
     if (set.cells.length) out.cells = set.cells.slice(0, MAX_ITEMS);
     return out;
   }
 
   async function buildSelectionText() {
     const sel = await pb.selection.get(); // fresh snapshot at click time
-    const data = { workspaceId: pb.context.workspaceId, openChapterId: sel.chapterId };
-    if (sel.milestoneId) data.milestoneId = sel.milestoneId;
-    if (count(sel.primary)) data.selection = await resolveSet(sel.primary);
-    if (count(sel.secondary)) data.sideBySide = await resolveSet(sel.secondary);
-    if (!data.selection && !data.sideBySide) return null;
-    return 'my selection on prooph board: ' + JSON.stringify(data);
+    if (!count(sel.primary) && !count(sel.secondary)) return null;
+    const data = compactSet(sel.primary, sel.chapterId);
+    if (count(sel.secondary)) data.sideBySide = compactSet(sel.secondary);
+    return 'prooph board selection: ' + JSON.stringify(data);
   }
 
   // ---- paste (no Enter: the user keeps typing in the agent input) ----
