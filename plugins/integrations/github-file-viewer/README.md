@@ -31,6 +31,10 @@ The plugin requests `http://localhost:8080/<file path>`. Set `PORT` in a `.env` 
 - CORS headers are set because plugins run in a sandboxed iframe with origin `null`.
 - Dotfiles (`.git`, `.env`, ...) are denied.
 
+## Following the sidebar context
+
+When the plugin sits in a sidebar that stays open (e.g. element details), the host switches the plugin to the newly shown element or slice without reloading it. The viewer listens to `pb.onContextChange`, reloads the settings stored in that element's plugin block and fetches its file(s). It follows the context of its own sidebar, not the canvas selection, so the details and SideBySide sidebars can show different elements.
+
 ## Notes
 
 - Private repositories cannot be shown for deployed slices, since the plugin loads `raw.githubusercontent.com` without credentials.

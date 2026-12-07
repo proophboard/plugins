@@ -10,7 +10,7 @@
 - Tracks the board selection (`pb.selection`) and pastes it into the agent's input on button click or `Ctrl+Shift+K`
 - Author: prooph software GmbH
 
-#### GitHub File Viewer v1.0.0
+#### GitHub File Viewer v1.1.0
 
 - Shows syntax-highlighted files of a GitHub repository inside a slice
 - Slices with status `deployed` read from GitHub, all others from a local copy of the repo served on localhost (`docker-compose.yml` and `nginx.conf` included)

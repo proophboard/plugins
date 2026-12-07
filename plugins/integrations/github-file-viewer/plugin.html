@@ -50,15 +50,24 @@
   if (pb.ui.isFullscreen) document.documentElement.classList.add('fs');
   const MAX_BYTES = 512 * 1024;
   const DEFAULT_PORT = 8080;
-  const state = Object.assign({ repo: '', ref: '', port: DEFAULT_PORT, files: [], selected: 0 }, pb.storage.get());
-  // Migrate the legacy single "path" setting.
-  if (!Array.isArray(state.files)) state.files = [];
-  if (state.path) {
-    if (!state.files.length) state.files.push({ path: state.path, label: '' });
-    delete state.path;
-  }
-  if (!(state.selected >= 0 && state.selected < state.files.length)) state.selected = 0;
+  // The surface (e.g. a details sidebar) may switch to another element/slice without reloading the
+  // plugin. pb.context and pb.storage.get() then change: pb.onContextChange tells us.
+  let state;
   let runId = 0;
+  let unsubModel = null;
+
+  function normalize(raw) {
+    const st = Object.assign({ repo: '', ref: '', port: DEFAULT_PORT, files: [], selected: 0 }, raw || {});
+    // Migrate the legacy single "path" setting.
+    if (!Array.isArray(st.files)) st.files = [];
+    if (st.path) {
+      if (!st.files.length) st.files.push({ path: st.path, label: '' });
+      delete st.path;
+    }
+    if (!(st.selected >= 0 && st.selected < st.files.length)) st.selected = 0;
+    return st;
+  }
+  state = normalize(pb.storage.get());
 
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -320,12 +329,29 @@
       <div class="gh-code"><table><tbody>${rows}</tbody></table></div>`);
   }
 
-  // Re-render when the slice (e.g. its status) changes.
-  try {
-    const { sliceId, chapterId } = pb.context;
-    if (sliceId) pb.model.subscribe({ chapterId, sliceId }, () => render());
-  } catch (e) { /* subscription is optional */ }
+  function resubscribe() {
+    if (unsubModel) { try { unsubModel(); } catch (e) { /* ignore */ } unsubModel = null; }
+    try {
+      const { chapterId, elementId, sliceId } = pb.context;
+      const subs = [];
+      // Re-render when the slice (e.g. its status) changes.
+      const onChange = (changes) => { if (changes.some((c) => c.entity === 'slice')) render(); };
+      if (elementId) subs.push(pb.model.subscribe({ chapterId, elementId }, onChange));
+      if (sliceId) subs.push(pb.model.subscribe({ chapterId, sliceId }, onChange));
+      unsubModel = () => subs.forEach((u) => u());
+    } catch (e) { /* subscription is optional */ }
+  }
 
+  // Sidebar now shows another element/slice: reload config (storage of its block) and fetch its file(s).
+  // Older hosts have no pb.onContextChange: the plugin then stays on its initial context.
+  if (typeof pb.onContextChange === 'function') pb.onContextChange(() => {
+    state = normalize(pb.storage.get());
+    runId++; // cancel renders of the previous context
+    resubscribe();
+    render();
+  });
+
+  resubscribe();
   render();
 })();
 </script>
