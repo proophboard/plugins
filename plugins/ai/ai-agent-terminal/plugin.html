@@ -107,15 +107,26 @@
     return 'prooph board selection: ' + JSON.stringify(data);
   }
 
+  // Hand the keyboard to the terminal so Enter goes to the agent, not to the (still focused) button.
+  // The ttyd frame is cross-origin: contentWindow.focus() is allowed and restores the focus of the
+  // xterm input inside it (needs a user activation, which the click/shortcut provides).
+  function focusTerminal() {
+    pasteBtn.blur();
+    term.focus();
+    try { term.contentWindow && term.contentWindow.focus(); } catch (e) { /* best effort */ }
+  }
+
   // ---- paste (no Enter: the user keeps typing in the agent input) ----
   async function pasteSelection() {
     try {
       const text = await buildSelectionText();
-      if (!text) { status.textContent = 'nothing selected on the board'; return; }
+      if (!text) { status.textContent = 'nothing selected on the board'; pasteBtn.blur(); return; }
       sendInput('\x1b[200~' + text + ' \x1b[201~');
       status.textContent = 'connected';
+      focusTerminal();
     } catch (e) {
       status.textContent = 'paste failed: ' + e.message;
+      pasteBtn.blur();
     }
   }
 

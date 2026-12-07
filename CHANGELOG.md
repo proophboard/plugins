@@ -4,7 +4,7 @@
 
 ### New Plugins
 
-#### AI Agent Terminal v1.0.0
+#### AI Agent Terminal v1.0.1
 
 - Embeds a terminal running an AI CLI agent (kiro-cli, Claude Code, Codex, ...) via ttyd and tmux
 - Tracks the board selection (`pb.selection`) and pastes it into the agent's input on button click or `Ctrl+Shift+K`

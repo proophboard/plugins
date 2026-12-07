@@ -1,7 +1,7 @@
 {
   "name": "ai-agent-terminal",
   "title": "AI Agent Terminal",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Embeds a terminal running an AI CLI agent (kiro-cli, Claude Code, Codex, ...) in prooph board and pastes your current board selection into the agent's input.",
   "tags": ["ai", "agent", "terminal", "selection"],
   "authors": ["prooph software GmbH"],
